@@ -1,0 +1,17 @@
+{
+  "name": "Nimbus Salvagers 云海拾荒者",
+  "short_name": "云海拾荒者",
+  "description": "Ride the updraft — a science-fiction salvage adventure above the cloud sea of Cirrus Reach.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#101719",
+  "theme_color": "#101719",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

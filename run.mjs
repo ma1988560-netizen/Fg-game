@@ -1,0 +1,141 @@
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import fs from 'node:fs/promises';
+
+const output = 'output/playwright';
+await fs.mkdir(output, { recursive: true });
+const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false }, logLevel: 'error' });
+await server.listen();
+const address = server.httpServer.address();
+const base = `http://127.0.0.1:${address.port}`;
+const browser = await chromium.launch({
+  headless: process.env.PW_HEADED ? false : true,
+  ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}),
+  args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
+});
+const assertions = [];
+const check = (name, passed, detail) => {
+  assertions.push({ name, passed, ...(detail === undefined ? {} : { detail }) });
+  console.log(`${passed ? 'PASS' : 'FAIL'} ${name}`);
+  if (!passed) throw new Error(`${name}: ${JSON.stringify(detail)}`);
+};
+try {
+  const combat = await browser.newPage();
+  await combat.goto(`${base}/tests/harness.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await combat.waitForFunction(() => window.__COMBAT_REPORT__, {}, { timeout: 120000, polling: 250 });
+  const report = await combat.evaluate(() => window.__COMBAT_REPORT__);
+  await fs.writeFile(`${output}/combat-report.json`, JSON.stringify(report, null, 2));
+  for (const result of report.checks) check(result.name, result.passed, result.detail);
+  await combat.close();
+  if (!process.argv.includes('--combat')) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    page.setDefaultTimeout(60000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(base, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '开始任务', exact: true }).waitFor();
+    check('Mission launch becomes available', await page.getByRole('button', { name: '开始任务', exact: true }).isEnabled());
+    await page.screenshot({ path: `${output}/final-menu.png`, animations: 'disabled' });
+    await page.getByRole('button', { name: '工程师', exact: true }).click();
+    await page.getByRole('heading', { name: '你的工程师。' }).waitFor();
+    await page.getByRole('button', { name: '浮空师', exact: true }).click();
+    check('Engineer selection reaches engine', await page.evaluate(() => window.__NIMBUS_STATE__.engineer === 'aerostat'));
+    await page.getByRole('button', { name: '手炮 雨铃' }).click();
+    check('Loadout selection reaches engine', await page.evaluate(() => window.__NIMBUS_STATE__.weapon === 'handcannon'));
+    await page.screenshot({ path: `${output}/final-engineer.png`, animations: 'disabled' });
+    await page.getByRole('button', { name: '目的地', exact: true }).click();
+    await page.getByRole('heading', { name: '选择你的道路。' }).waitFor();
+    check('All destinations are available', await page.locator('.destination-row').count() === 3);
+    await page.screenshot({ path: `${output}/final-destinations.png`, animations: 'disabled' });
+    await page.getByRole('button', { name: '收藏', exact: true }).click();
+    await page.getByRole('heading', { name: '你的收藏。' }).waitFor();
+    check('Collection contains six discoverable items', await page.locator('.collection-card').count() === 6);
+    await page.locator('.collection-card').first().click();
+    await page.getByRole('button', { name: '装备武器' }).click();
+    check('Collection equip updates weapon', await page.evaluate(() => window.__NIMBUS_STATE__.weapon === 'auto'));
+    await page.getByRole('button', { name: '打开设置' }).click();
+    await page.getByRole('slider', { name: '主音量', exact: true }).focus();
+    await page.keyboard.press('Home');
+    await page.getByRole('slider', { name: '视角灵敏度', exact: true }).focus();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowRight');
+    await page.getByRole('checkbox', { name: /减少动态效果/ }).check();
+    await page.getByRole('button', { name: '完成', exact: true }).click();
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('nimbus-engineer-v1')));
+    check('Settings persist immediately', saved.settings.volume === 0 && saved.settings.sensitivity === .3 && saved.settings.reducedMotion);
+    await page.getByRole('button', { name: '开始游戏', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${output}/final-mobile.png`, fullPage: true, animations: 'disabled' });
+    const mobile = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight, viewport: innerWidth }));
+    check('Mobile has no horizontal overflow and can scroll', mobile.width === mobile.viewport && mobile.height > 844, mobile);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('button', { name: '开始任务', exact: true }).click();
+    await page.waitForFunction(() => window.__NIMBUS_STATE__.time > 1, {}, { timeout: 45000, polling: 100 });
+    const before = await page.evaluate(() => window.__NIMBUS_STATE__.position.z);
+    await page.keyboard.down('w');
+    await page.waitForFunction(start => window.__NIMBUS_STATE__.position.z < start - 1.5, before, { polling: 100 });
+    await page.keyboard.up('w');
+    check('WASD moves the live camera', await page.evaluate(start => window.__NIMBUS_STATE__.position.z < start - 1.5, before));
+    const canvas = page.locator('canvas');
+    await canvas.click({ position: { x: 640, y: 390 } });
+    await page.mouse.down();
+    await page.waitForFunction(() => window.__NIMBUS_STATE__.shots >= 3, {}, { polling: 100 });
+    await page.mouse.up();
+    check('Mouse input fires the live weapon', await page.evaluate(() => window.__NIMBUS_STATE__.shots >= 3));
+    await page.keyboard.press('r');
+    await page.waitForFunction(() => window.__NIMBUS_STATE__.ammo === 32, {}, { polling: 100 });
+    check('Reload input replenishes the magazine', await page.evaluate(() => window.__NIMBUS_STATE__.ammo === 32));
+    await page.keyboard.press('q');
+    await page.keyboard.press('e');
+    await page.waitForFunction(() => window.__NIMBUS_STATE__.wave > 0, {}, { polling: 100 });
+    check('Enemy wave starts in live play', await page.evaluate(() => window.__NIMBUS_STATE__.enemies > 0));
+    await page.screenshot({ path: `${output}/final-combat.png`, animations: 'disabled' });
+    await page.keyboard.press('p');
+    await page.getByRole('button', { name: '继续任务', exact: true }).waitFor();
+    const paused = await page.evaluate(() => window.__NIMBUS_STATE__.time);
+    await page.waitForTimeout(400);
+    check('Paused mission does not advance', await page.evaluate(t => window.__NIMBUS_STATE__.time === t, paused));
+    await page.getByRole('button', { name: '继续任务', exact: true }).click();
+    await page.waitForFunction(t => window.__NIMBUS_STATE__.time > t + .2, paused, { polling: 100 });
+    check('Resume continues simulation', await page.evaluate(() => window.__NIMBUS_STATE__.phase === 'playing'));
+    await page.keyboard.press('p');
+    await page.getByRole('button', { name: '返回气球场', exact: true }).click();
+    check('Return to the yard resets combat', await page.evaluate(() => window.__NIMBUS_STATE__.phase === 'menu' && window.__NIMBUS_STATE__.kills === 0));
+    await page.reload();
+    await page.getByRole('button', { name: '开始任务', exact: true }).waitFor();
+    check('Engineer persists across reload', await page.evaluate(() => window.__NIMBUS_STATE__.engineer === 'aerostat'));
+    check('No browser runtime errors', errors.length === 0, errors);
+    await page.close();
+
+    const touch = await browser.newPage({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
+    touch.setDefaultTimeout(60000);
+    await touch.goto(base, { waitUntil: 'domcontentloaded' });
+    await touch.getByRole('button', { name: '开始任务', exact: true }).waitFor();
+    await touch.getByRole('button', { name: '开始任务', exact: true }).tap();
+    check('Touch controls are visible', await touch.getByRole('button', { name: '武器开火', exact: true }).isVisible());
+    const cdp = await touch.context().newCDPSession(touch);
+    const stick = await touch.locator('.touch-stick').boundingBox();
+    const x = stick.x + stick.width / 2, y = stick.y + stick.height / 2;
+    const startZ = await touch.evaluate(() => window.__NIMBUS_STATE__.position.z);
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x,y,id:1}]});
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x,y:y-35,id:1}]});
+    await touch.waitForFunction(z => window.__NIMBUS_STATE__.position.z < z - .5, startZ, {polling:100});
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+    check('Touch joystick moves the Engineer', await touch.evaluate(z => window.__NIMBUS_STATE__.position.z < z-.5,startZ));
+    await touch.getByRole('button', { name: '跳跃', exact: true }).tap();
+    await touch.getByRole('button', { name: '暂停游戏', exact: true }).tap();
+    check('Touch pause works', await touch.getByRole('button', { name: '继续任务', exact: true }).isVisible());
+    await touch.screenshot({ path: `${output}/final-touch.png`, animations: 'disabled' });
+    await touch.close();
+  }
+  await fs.writeFile(`${output}/verification.json`, JSON.stringify({ passed: true, assertions }, null, 2));
+  console.log(`\n${assertions.length} checks passed.`);
+} catch (error) {
+  await fs.writeFile(`${output}/verification.json`, JSON.stringify({ passed: false, assertions, error: String(error) }, null, 2));
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  await server.close();
+}
